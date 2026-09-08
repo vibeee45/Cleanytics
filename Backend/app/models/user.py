@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from app.models.dataset import Dataset
     from app.models.cleaning_job import CleaningJob
     from app.models.audit_log import AuditLog
+    from app.models.feedback import Feedback
 
 
 class User(Base):
@@ -39,3 +40,4 @@ class User(Base):
     datasets: Mapped[List["Dataset"]] = relationship("Dataset", back_populates="owner")
     cleaning_jobs: Mapped[List["CleaningJob"]] = relationship("CleaningJob", back_populates="user")
     audit_logs: Mapped[List["AuditLog"]] = relationship("AuditLog", back_populates="user")
+    feedback: Mapped[List["Feedback"]] = relationship("Feedback", back_populates="user", cascade="all, delete-orphan")

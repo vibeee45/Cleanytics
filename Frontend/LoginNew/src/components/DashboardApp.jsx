@@ -13,6 +13,7 @@ import History from './History.jsx';
 import SettingsPanel from './Settings.jsx';
 import AnalyticsDashboard from './AnalyticsDashboard.jsx';
 import HelpSupport from './HelpSupport.jsx';
+import { authApi, feedbackApi, getApiErrorMessage } from '../services/api.js';
 
 // Theme Configuration System (Accent Colors)
 const THEMES = {
@@ -46,6 +47,12 @@ const THEMES = {
   }
 };
 
+function FeedbackList({ items, loading }) {
+  if (loading && !items.length) return <p className="text-xs text-[rgb(var(--text-s))]">Loading feedback...</p>;
+  if (!items.length) return <p className="text-xs text-[rgb(var(--text-s))]">No feedback submitted yet.</p>;
+  return <div className="max-h-40 overflow-y-auto custom-scrollbar space-y-3">{items.map((item) => <article key={item.id} className="rounded-xl border border-[rgb(var(--border))] bg-[rgba(var(--bg-hover),.45)] p-3"><div className="flex items-center justify-between gap-3"><div className="flex gap-0.5 text-amber-400" aria-label={item.rating + ' out of 5 stars'}>{[1, 2, 3, 4, 5].map((value) => <Star key={value} size={13} fill={value <= item.rating ? 'currentColor' : 'none'} />)}</div><time className="text-[10px] text-[rgb(var(--text-s))]">{new Date(item.created_at).toLocaleString()}</time></div><p className="text-[10px] text-[rgb(var(--text-s))] mt-2">{item.user_name || item.user_email}</p><p className="text-xs text-[rgb(var(--text-p))] mt-1 break-words">{item.message}</p></article>)}</div>;
+}
+
 // Mock Data for History
 const initialHistoryData = [
   { id: 1, name: 'sales_data_april.xlsx', type: 'XLSX', rows: '12,543', cols: '18', size: '2.45 MB', date: 'May 27, 2026', time: '10:30 AM', status: 'Completed' },
@@ -60,14 +67,37 @@ const initialHistoryData = [
   { id: 10, name: 'operations_data.xlsx', type: 'XLSX', rows: '11,340', cols: '19', size: '2.21 MB', date: 'May 19, 2026', time: '11:40 AM', status: 'Completed' },
 ];
 
-export default function DashboardApp({ onLogout, onThemeChange, email = 'user@example.com', initialThemeId = 'ocean', initialDarkMode = false }) {
-  const [profileName, setProfileName] = useState('User Name');
+const notificationCopy = (status, fileName) => {
+  const name = fileName || 'Your file';
+  if (status === 'processing') return { title: 'Processing file', message: `${name} is being processed...` };
+  if (status === 'completed') return { title: 'Processing completed', message: `${name} has been cleaned successfully.` };
+  if (status === 'failed') return { title: 'Processing failed', message: `Unable to process ${name}.` };
+  return { title: 'File uploaded', message: `${name} has been uploaded successfully.` };
+};
+
+const normalizedDatasetStatus = (status) => {
+  const value = String(status || 'uploaded').toLowerCase();
+  if (['processing', 'completed', 'failed'].includes(value)) return value;
+  return 'uploaded';
+};
+
+const notificationTime = (value) => {
+  if (!value) return 'Just now';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Just now';
+  return date.toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+};
+
+export default function DashboardApp({ onLogout, onThemeChange, email = 'user@example.com', fullName = '', initialThemeId = 'ocean', initialDarkMode = false }) {
+  const [profileName, setProfileName] = useState(fullName || email.split('@')[0] || 'User Name');
   const [profileEmail, setProfileEmail] = useState(email);
   const [activeTab, setActiveTab] = useState('Home'); 
   const [isProfileOpen, setIsProfileOpen] = useState(false);
   const [isThemeMenuOpen, setIsThemeMenuOpen] = useState(false);
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+  const notificationsReady = useRef(false);
   const [isTimeframeOpen, setIsTimeframeOpen] = useState(false); 
   const [selectedTimeframe, setSelectedTimeframe] = useState('Week'); 
   
@@ -81,7 +111,12 @@ export default function DashboardApp({ onLogout, onThemeChange, email = 'user@ex
   const [passwordUpdated, setPasswordUpdated] = useState(false);
   const [feedbackText, setFeedbackText] = useState('');
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
-  const [topFeedbackLiked, setTopFeedbackLiked] = useState(false);
+  const [feedbackRating, setFeedbackRating] = useState(0);
+  const [feedbackHoverRating, setFeedbackHoverRating] = useState(0);
+  const [feedbackItems, setFeedbackItems] = useState([]);
+  const [feedbackLoading, setFeedbackLoading] = useState(false);
+  const [feedbackSubmitting, setFeedbackSubmitting] = useState(false);
+  const [feedbackError, setFeedbackError] = useState('');
   const profileInitial = (profileName.trim().charAt(0) || 'U').toUpperCase();
   
   const [isLoading, setIsLoading] = useState(true);
@@ -107,7 +142,59 @@ export default function DashboardApp({ onLogout, onThemeChange, email = 'user@ex
   const [currentPage, setCurrentPage] = useState(1);
   const [itemsPerPage, setItemsPerPage] = useState(8);
   const [selectedDashboardDataset, setSelectedDashboardDataset] = useState(null);
+  const [selectedHomeDataset, setSelectedHomeDataset] = useState(initialHistoryData[0]);
   const [previousTab, setPreviousTab] = useState('Home');
+
+  const notificationStorageKey = `cleanytics_notifications_${profileEmail.toLowerCase()}`;
+
+  useEffect(() => {
+    notificationsReady.current = false;
+    try {
+      const saved = JSON.parse(window.localStorage.getItem(notificationStorageKey) || '[]');
+      setNotifications(Array.isArray(saved) ? saved : []);
+    } catch {
+      setNotifications([]);
+    } finally {
+      notificationsReady.current = true;
+    }
+  }, [notificationStorageKey]);
+
+  useEffect(() => {
+    if (notificationsReady.current) {
+      window.localStorage.setItem(notificationStorageKey, JSON.stringify(notifications));
+    }
+  }, [notifications, notificationStorageKey]);
+
+  const upsertDatasetNotification = (datasetId, fileName, status, createdAt, pendingId) => {
+    const normalizedStatus = normalizedDatasetStatus(status);
+    const copy = notificationCopy(normalizedStatus, fileName);
+    setNotifications((current) => {
+      const existing = current.find((item) => item.dataset_id === datasetId || item.id === pendingId);
+      const statusChanged = existing && existing.status !== normalizedStatus;
+      const next = {
+        id: `dataset:${datasetId}`,
+        dataset_id: datasetId,
+        file_name: fileName,
+        status: normalizedStatus,
+        title: copy.title,
+        message: copy.message,
+        created_at: existing?.created_at || createdAt || new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        is_read: statusChanged ? false : Boolean(existing?.is_read)
+      };
+      return [next, ...current.filter((item) => item.dataset_id !== datasetId && item.id !== pendingId)];
+    });
+  };
+
+  const markNotificationRead = (notificationId) => {
+    setNotifications((current) => current.map((item) => item.id === notificationId ? { ...item, is_read: true } : item));
+  };
+
+  const markAllNotificationsRead = () => {
+    setNotifications((current) => current.map((item) => ({ ...item, is_read: true })));
+  };
+
+  const unreadNotificationCount = notifications.filter((item) => !item.is_read).length;
 
   const handleViewDashboard = (dataset) => {
     setSelectedDashboardDataset(dataset);
@@ -166,10 +253,71 @@ export default function DashboardApp({ onLogout, onThemeChange, email = 'user@ex
     });
   }, [recentDatasets, historyData]);
 
-  const handleDelete = (id) => {
-    if (window.confirm("Are you sure you want to delete this dataset?")) {
-      setHistoryData(historyData.filter(d => d.id !== id));
+  useEffect(() => {
+    setSelectedHomeDataset((current) => {
+      if (current && availableDatasets.some((dataset) => dataset.id === current.id)) return current;
+      return availableDatasets[0] || null;
+    });
+  }, [availableDatasets]);
+
+  const selectedHomeStats = useMemo(() => {
+    if (!selectedHomeDataset) return dashboardStats;
+    const rows = Number(String(selectedHomeDataset.rows || 0).replace(/,/g, '')) || 0;
+    const columns = Number(selectedHomeDataset.cols) || 0;
+    const isCleaned = selectedHomeDataset.status === 'Completed';
+    return {
+      ...dashboardStats,
+      totalDatasets: 1,
+      cleanedDatasets: isCleaned ? 1 : 0,
+      qualityScore: isCleaned ? 100 : 0,
+      storageUsed: (rows * 0.0001).toFixed(1),
+      originalRows: rows,
+      cleanedRows: isCleaned ? rows : 0,
+      originalColumns: columns,
+      cleanedColumns: isCleaned ? columns : 0,
+    };
+  }, [dashboardStats, selectedHomeDataset]);
+
+  const handleDelete = async (id) => {
+    if (!window.confirm("Are you sure you want to delete this dataset?")) return;
+
+    try {
+      const token = window.localStorage.getItem('cleanytics_token');
+      const isRemoteDataset = typeof id === 'string' && id.length > 10;
+
+      // Seeded demo rows do not exist in the API, so remove them locally.
+      if (isRemoteDataset && token) {
+        const response = await fetch(`https://cleanytics-1.onrender.com/api/v1/datasets/${id}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${token}` }
+        });
+        if (response.status === 401) {
+          onLogout();
+          return;
+        }
+        if (!response.ok) {
+          const data = await response.json().catch(() => ({}));
+          throw new Error(data.detail || 'Could not remove the dataset');
+        }
+      }
+
+      setHistoryData((current) => current.filter((dataset) => dataset.id !== id));
+      setRecentDatasets((current) => current.filter((dataset) => dataset.id !== id));
+      setNotifications((current) => current.filter((notification) => notification.dataset_id !== id));
+      setSelectedHomeDataset((current) => current?.id === id ? null : current);
+      setSelectedDashboardDataset((current) => current?.id === id ? null : current);
+    } catch (error) {
+      alert(error.message || 'Could not remove the dataset');
     }
+  };
+
+  const handleSaveProfile = async (name, nextEmail) => {
+    const updatedUser = await authApi.updateMe({
+      full_name: name.trim(),
+      email: nextEmail.trim(),
+    });
+    setProfileName(updatedUser.full_name || updatedUser.email.split('@')[0]);
+    setProfileEmail(updatedUser.email);
   };
 
   // Real-Time Rendering Animation Loop Setup
@@ -255,8 +403,8 @@ export default function DashboardApp({ onLogout, onThemeChange, email = 'user@ex
   }, [currentTheme, isDarkMode]); 
 
   // Real Dashboard Data Fetching
-  const fetchDashboardData = async () => {
-    setIsLoading(true);
+  const fetchDashboardData = async ({ silent = false } = {}) => {
+    if (!silent) setIsLoading(true);
     try {
       const token = window.localStorage.getItem('cleanytics_token');
       if (!token) return;
@@ -268,20 +416,28 @@ export default function DashboardApp({ onLogout, onThemeChange, email = 'user@ex
         return;
       }
       if (!resp.ok) throw new Error();
-      const datasets = await resp.json();
+      const payload = await resp.json();
+      const datasets = Array.isArray(payload) ? payload : (payload.items || payload.data || []);
       
       const mapped = datasets.map(d => ({
         id: d.id,
         name: d.original_filename,
-        rows: d.row_count.toLocaleString(),
-        cols: d.column_count,
-        date: new Date(d.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
-        status: d.status === 'uploaded' ? 'Completed' : d.status.charAt(0).toUpperCase() + d.status.slice(1),
-        type: d.file_type
+        rows: Number(d.row_count || 0).toLocaleString(),
+        cols: d.column_count || 0,
+        date: d.created_at ? new Date(d.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '',
+        status: normalizedDatasetStatus(d.status) === 'uploaded' ? 'Completed' : `${normalizedDatasetStatus(d.status).charAt(0).toUpperCase()}${normalizedDatasetStatus(d.status).slice(1)}`,
+        type: d.file_type || 'CSV'
       }));
 
+      const trackedDatasetIds = new Set(notifications.map((item) => item.dataset_id));
+      datasets.forEach((dataset) => {
+        if (trackedDatasetIds.has(dataset.id)) {
+          upsertDatasetNotification(dataset.id, dataset.original_filename, dataset.status, dataset.created_at);
+        }
+      });
+
       const total = datasets.length;
-      const originalRows = datasets.reduce((sum, d) => sum + d.row_count, 0);
+      const originalRows = datasets.reduce((sum, d) => sum + Number(d.row_count || 0), 0);
 
       setDashboardStats({
         totalDatasets: total,
@@ -297,15 +453,22 @@ export default function DashboardApp({ onLogout, onThemeChange, email = 'user@ex
       setRecentDatasets(mapped.slice(0, 5));
       setHistoryData(mapped);
     } catch (error) {
-      console.error("Failed to fetch data", error);
+      if (!silent) console.error("Failed to fetch data", error);
     } finally {
-      setIsLoading(false);
+      if (!silent) setIsLoading(false);
     }
   };
 
   useEffect(() => {
     fetchDashboardData();
   }, []);
+
+  useEffect(() => {
+    const hasActiveUploads = notifications.some((item) => ['uploaded', 'processing'].includes(item.status));
+    if (!hasActiveUploads) return undefined;
+    const intervalId = window.setInterval(() => fetchDashboardData({ silent: true }), 5000);
+    return () => window.clearInterval(intervalId);
+  }, [notifications]);
 
   const handleFileUpload = async (event) => {
     const file = event.target.files[0];
@@ -325,6 +488,17 @@ export default function DashboardApp({ onLogout, onThemeChange, email = 'user@ex
       };
       
       setRecentDatasets((prev) => [tempEntry, ...prev]);
+      const pendingNotificationId = `upload:${tempEntry.id}`;
+      setNotifications((current) => [{
+        id: pendingNotificationId,
+        dataset_id: pendingNotificationId,
+        file_name: file.name,
+        status: 'uploaded',
+        ...notificationCopy('uploaded', file.name),
+        created_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+        is_read: false
+      }, ...current]);
 
       const formData = new FormData();
       formData.append('file', file);
@@ -343,10 +517,19 @@ export default function DashboardApp({ onLogout, onThemeChange, email = 'user@ex
           const data = await resp.json();
           throw new Error(data.detail || 'Upload failed');
         }
+        const uploadedDataset = await resp.json();
+        upsertDatasetNotification(
+          uploadedDataset.id,
+          uploadedDataset.original_filename || file.name,
+          uploadedDataset.status,
+          uploadedDataset.created_at,
+          pendingNotificationId
+        );
         await fetchDashboardData();
       } catch (error) {
         alert(error.message || "Failed to upload file");
         setRecentDatasets((prev) => prev.filter(item => item.id !== tempEntry.id));
+        setNotifications((current) => current.filter((item) => item.id !== pendingNotificationId));
       } finally {
         if (fileInputRef.current) {
           fileInputRef.current.value = '';
@@ -364,15 +547,52 @@ const navItems = [
 
   const ActiveIcon = navItems.find(item => item.name === activeTab)?.icon || LayoutDashboard;
 
-  const handleFeedbackSubmit = (e) => {
+  const fetchFeedback = async () => {
+    setFeedbackLoading(true);
+    try {
+      const items = await feedbackApi.list();
+      setFeedbackItems(Array.isArray(items) ? items : []);
+      setFeedbackError('');
+    } catch (error) {
+      if (error?.response?.status !== 401) setFeedbackError(getApiErrorMessage(error, 'Could not load feedback.'));
+    } finally {
+      setFeedbackLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchFeedback();
+  }, []);
+
+  const handleFeedbackSubmit = async (e) => {
     e.preventDefault();
-    if (!feedbackText.trim()) return;
-    setFeedbackSubmitted(true);
-    setTimeout(() => {
-      setFeedbackSubmitted(false);
+    setFeedbackError('');
+    if (!feedbackText.trim()) {
+      setFeedbackError('Please write a feedback message.');
+      return;
+    }
+    if (feedbackRating < 1 || feedbackRating > 5) {
+      setFeedbackError('Please select a rating from 1 to 5 stars.');
+      return;
+    }
+
+    setFeedbackSubmitting(true);
+    try {
+      await feedbackApi.create(feedbackRating, feedbackText.trim());
+      await fetchFeedback();
+      setFeedbackSubmitted(true);
       setFeedbackText('');
-      setIsFeedbackOpen(false);
-    }, 2000);
+      setFeedbackRating(0);
+      setFeedbackHoverRating(0);
+      window.setTimeout(() => {
+        setFeedbackSubmitted(false);
+        setIsFeedbackOpen(false);
+      }, 2000);
+    } catch (error) {
+      setFeedbackError(getApiErrorMessage(error, 'Feedback could not be submitted.'));
+    } finally {
+      setFeedbackSubmitting(false);
+    }
   };
 
   // --- Dynamic Chart Data based on Dropdown ---
@@ -439,9 +659,9 @@ const navItems = [
   };
 
   const renderTab = () => {
-    if (activeTab === 'Home') return <Dashboard userName={profileName} dashboardStats={dashboardStats} recentDatasets={recentDatasets} isLoading={isLoading} fileInputRef={fileInputRef} onUpload={handleFileUpload} onNavigate={setActiveTab} />;
+    if (activeTab === 'Home') return <Dashboard userName={profileName} dashboardStats={selectedHomeStats} recentDatasets={recentDatasets} availableDatasets={availableDatasets} selectedDataset={selectedHomeDataset} onSelectDataset={setSelectedHomeDataset} isLoading={isLoading} fileInputRef={fileInputRef} onUpload={handleFileUpload} onNavigate={setActiveTab} />;
     if (activeTab === 'History') return <History data={paginatedData} searchQuery={searchQuery} setSearchQuery={setSearchQuery} fileTypeFilter={fileTypeFilter} setFileTypeFilter={setFileTypeFilter} currentPage={currentPage} setCurrentPage={setCurrentPage} totalPages={totalPages} itemsPerPage={itemsPerPage} setItemsPerPage={setItemsPerPage} onDelete={handleDelete} onNavigate={setActiveTab} onViewDashboard={handleViewDashboard} onChooseFromFiles={() => setIsDatasetPickerOpen(true)} />;
-    if (activeTab === 'Settings') return <SettingsPanel profileName={profileName} profileEmail={profileEmail} onSaveProfile={(name, nextEmail) => { setProfileName(name); setProfileEmail(nextEmail); }} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} themes={THEMES} currentTheme={currentTheme} setCurrentTheme={(theme) => { setCurrentTheme(theme); onThemeChange?.(theme.id); }} />;
+    if (activeTab === 'Settings') return <SettingsPanel profileName={profileName} profileEmail={profileEmail} onSaveProfile={handleSaveProfile} isDarkMode={isDarkMode} setIsDarkMode={setIsDarkMode} themes={THEMES} currentTheme={currentTheme} setCurrentTheme={(theme) => { setCurrentTheme(theme); onThemeChange?.(theme.id); }} />;
     if (activeTab === 'Help & Support') return <HelpSupport />;
     if (activeTab === 'Dashboard') return <AnalyticsDashboard dataset={selectedDashboardDataset} datasets={availableDatasets} onBack={() => setActiveTab(previousTab)} onSelectDataset={handleViewDashboard} onUpload={handleFileUpload} />;
     return <Dashboard userName={profileName} dashboardStats={dashboardStats} recentDatasets={recentDatasets} isLoading={isLoading} fileInputRef={fileInputRef} onUpload={handleFileUpload} onNavigate={setActiveTab} onChooseFromFiles={() => setIsDatasetPickerOpen(true)} />;
@@ -1089,15 +1309,14 @@ const navItems = [
             ))}
           </nav>
           <div className="sidebar-feedback-card flex-1 flex flex-col justify-center mx-4 mt-2 mb-4 p-4 rounded-2xl border border-[rgba(var(--c-main-rgb),0.2)] bg-[rgba(var(--bg-surface),0.7)]">
-            <div className="flex items-center gap-2 text-[var(--c-main)]"><Star size={15} fill="currentColor" /><span className="text-xs font-semibold text-[rgb(var(--text-p))]">Top Feedback</span></div>
-            <p className="text-[10px] text-[rgb(var(--text-s))] mt-2 leading-relaxed">“Cleanytics saves hours every week!”</p>
-            <div className="flex items-center justify-between mt-2"><div className="flex gap-0.5 text-amber-400">{[1, 2, 3, 4, 5].map(star => <Star key={star} size={11} fill="currentColor" />)}</div><button type="button" onClick={() => setTopFeedbackLiked(!topFeedbackLiked)} className={`flex items-center gap-1 text-[10px] ${topFeedbackLiked ? 'text-[var(--c-main)]' : 'text-[rgb(var(--text-s))]'}`}><ThumbsUp size={11} fill={topFeedbackLiked ? 'currentColor' : 'none'} /> {topFeedbackLiked ? 43 : 42}</button></div>
+            <div className="flex items-center gap-2 text-[var(--c-main)]"><Star size={15} fill="currentColor" /><span className="text-xs font-semibold text-[rgb(var(--text-p))]">Latest Feedback</span></div>
+            {feedbackItems[0] ? <><p className="text-[10px] text-[rgb(var(--text-s))] mt-2 leading-relaxed line-clamp-3">{feedbackItems[0].message}</p><div className="flex items-center gap-0.5 mt-2 text-amber-400" aria-label={feedbackItems[0].rating + ' out of 5 stars'}>{[1, 2, 3, 4, 5].map((star) => <Star key={star} size={11} fill={star <= feedbackItems[0].rating ? 'currentColor' : 'none'} />)}</div></> : <p className="text-[10px] text-[rgb(var(--text-s))] mt-2 leading-relaxed">No feedback submitted yet.</p>}
           </div>
         </div>
 
         <div className="p-4 space-y-4">
           <div 
-            onClick={() => { setIsFeedbackOpen(true); setIsProfileOpen(false); setIsThemeMenuOpen(false); setIsDropdownOpen(false); setIsNotificationsOpen(false); setIsTimeframeOpen(false); }}
+            onClick={() => { setIsFeedbackOpen(true); fetchFeedback(); setIsProfileOpen(false); setIsThemeMenuOpen(false); setIsDropdownOpen(false); setIsNotificationsOpen(false); setIsTimeframeOpen(false); }}
             className="p-6 rounded-2xl border border-[rgba(var(--c-main-rgb),0.2)] bg-gradient-to-b from-[rgba(var(--c-main-rgb),0.05)] to-[rgba(var(--c-main-rgb),0.01)] space-y-3 relative overflow-hidden cursor-pointer group hover:border-[rgba(var(--c-main-rgb),0.4)] transition-all hover:-translate-y-1 shadow-[0_0_20px_rgba(var(--c-main-rgb),0.05)] min-h-[160px] flex flex-col justify-center"
           >
             <div className="absolute top-4 right-4 p-1 opacity-60 group-hover:opacity-100 group-hover:scale-110 transition-all duration-300">
@@ -1138,55 +1357,41 @@ const navItems = [
                 className="relative text-[rgb(var(--text-s))] hover:text-[rgb(var(--text-p))] transition-colors cursor-pointer group flex items-center justify-center p-2 rounded-full hover:bg-[rgb(var(--bg-hover))]"
               >
                 <Bell className="w-5 h-5 group-hover:origin-top group-hover:animate-wave" />
-                <span className="absolute top-1.5 right-1.5 w-3.5 h-3.5 bg-rose-500 rounded-full text-[9px] flex items-center justify-center font-bold text-white border-2 border-[rgb(var(--bg-surface))] shadow-[0_0_10px_rgba(244,63,94,0.5)] transition-colors">3</span>
+                {unreadNotificationCount > 0 && <span className="absolute top-1.5 right-1.5 min-w-3.5 h-3.5 px-0.5 bg-rose-500 rounded-full text-[9px] flex items-center justify-center font-bold text-white border-2 border-[rgb(var(--bg-surface))] shadow-[0_0_10px_rgba(244,63,94,0.5)] transition-colors">{unreadNotificationCount > 99 ? '99+' : unreadNotificationCount}</span>}
               </button>
 
               {isNotificationsOpen && (
                 <div className="absolute right-0 mt-2 w-72 bg-[rgb(var(--bg-surface))] border border-[rgb(var(--border))] rounded-xl shadow-2xl py-2 z-50 animate-in fade-in slide-in-from-top-2">
                   <div className="px-4 py-2 border-b border-[rgb(var(--border))] flex justify-between items-center mb-1">
                     <h4 className="text-sm font-bold text-[rgb(var(--text-p))]">Notifications</h4>
-                    <span className="text-[10px] text-[var(--c-main)] cursor-pointer hover:underline transition-all active:scale-95">Mark all as read</span>
+                    <button type="button" onClick={markAllNotificationsRead} className="text-[10px] text-[var(--c-main)] cursor-pointer hover:underline transition-all active:scale-95">Mark all as read</button>
                   </div>
                   <div className="max-h-[300px] overflow-y-auto custom-scrollbar">
-                    
-                    {/* Notification 1 - Unread */}
-                    <div className="px-4 py-3 hover:bg-[rgb(var(--bg-hover))] transition-colors cursor-pointer border-b border-[rgba(var(--border),0.5)] flex gap-3 bg-[rgba(var(--c-main-rgb),0.05)]">
-                      <div className="mt-0.5 p-1.5 bg-[rgba(var(--success),0.1)] text-[rgb(var(--success))] rounded-full shrink-0 h-fit">
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                      </div>
-                      <div className="flex-1">
-                        <p className="text-xs text-[rgb(var(--text-p))] leading-relaxed"><span className="font-semibold text-[var(--c-main)]">sales_data.csv</span> has finished processing and is ready for download.</p>
-                        <p className="text-[10px] text-[var(--c-main)] font-medium mt-1">2 mins ago</p>
-                      </div>
-                      <div className="w-2 h-2 bg-rose-500 rounded-full shrink-0 mt-1.5"></div>
-                    </div>
-                    
-                    {/* Notification 2 - Unread */}
-                    <div className="px-4 py-3 hover:bg-[rgb(var(--bg-hover))] transition-colors cursor-pointer border-b border-[rgba(var(--border),0.5)] flex gap-3 bg-[rgba(var(--c-main-rgb),0.05)]">
-                      <div className="mt-0.5 p-1.5 bg-rose-500/10 text-rose-500 rounded-full shrink-0 h-fit">
-                        <XCircle className="w-3.5 h-3.5" />
-                      </div>
-                      <div className="flex-1">
-                        <p className="text-xs text-[rgb(var(--text-p))] leading-relaxed"><span className="font-semibold text-[var(--c-main)]">product_inventory.xlsx</span> failed to upload. File corrupted.</p>
-                        <p className="text-[10px] text-[var(--c-main)] font-medium mt-1">1 hour ago</p>
-                      </div>
-                      <div className="w-2 h-2 bg-rose-500 rounded-full shrink-0 mt-1.5"></div>
-                    </div>
-
-                    {/* Notification 3 - Read */}
-                    <div className="px-4 py-3 hover:bg-[rgb(var(--bg-hover))] transition-colors cursor-pointer flex gap-3 opacity-70 hover:opacity-100">
-                      <div className="mt-0.5 p-1.5 bg-[rgba(var(--c-main-rgb),0.1)] text-[var(--c-main)] rounded-full shrink-0 h-fit">
-                        <Sparkles className="w-3.5 h-3.5" />
-                      </div>
-                      <div className="flex-1">
-                        <p className="text-xs text-[rgb(var(--text-p))] leading-relaxed">AI generated 5 new predictive insights for <span className="font-semibold text-[var(--c-main)]">marketing_campaign.csv</span>.</p>
-                        <p className="text-[10px] text-[rgb(var(--text-s))] mt-1">5 hours ago</p>
-                      </div>
-                    </div>
-
+                    {notifications.length === 0 ? <p className="px-4 py-8 text-center text-xs text-[rgb(var(--text-s))]">No notifications yet.</p> : notifications.map((notification) => {
+                      const isProcessing = notification.status === 'processing';
+                      const isFailed = notification.status === 'failed';
+                      return (
+                        <button
+                          type="button"
+                          key={notification.id}
+                          onClick={() => markNotificationRead(notification.id)}
+                          className={`w-full text-left px-4 py-3 hover:bg-[rgb(var(--bg-hover))] transition-colors border-b border-[rgba(var(--border),0.5)] flex gap-3 ${notification.is_read ? 'opacity-70 hover:opacity-100' : 'bg-[rgba(var(--c-main-rgb),0.05)]'}`}
+                        >
+                          <div className={`mt-0.5 p-1.5 rounded-full shrink-0 h-fit ${isFailed ? 'bg-rose-500/10 text-rose-500' : notification.status === 'completed' ? 'bg-[rgba(var(--success),0.1)] text-[rgb(var(--success))]' : 'bg-[rgba(var(--c-main-rgb),0.1)] text-[var(--c-main)]'}`}>
+                            {isProcessing ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : isFailed ? <XCircle className="w-3.5 h-3.5" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                          </div>
+                          <div className="flex-1 min-w-0">
+                            <p className="text-xs font-semibold text-[rgb(var(--text-p))] leading-relaxed">{notification.title}</p>
+                            <p className="text-xs text-[rgb(var(--text-s))] leading-relaxed break-words">{notification.message}</p>
+                            <p className={`text-[10px] font-medium mt-1 ${notification.is_read ? 'text-[rgb(var(--text-s))]' : 'text-[var(--c-main)]'}`}>{notificationTime(notification.updated_at || notification.created_at)}</p>
+                          </div>
+                          {!notification.is_read && <div className="w-2 h-2 bg-rose-500 rounded-full shrink-0 mt-1.5" />}
+                        </button>
+                      );
+                    })}
                   </div>
                   <div className="px-4 pt-3 pb-1 border-t border-[rgb(var(--border))] text-center mt-1">
-                    <span className="text-[11px] font-medium text-[rgb(var(--text-s))] hover:text-[var(--c-main)] cursor-pointer transition-colors">View All Activity</span>
+                    <span className="text-[11px] font-medium text-[rgb(var(--text-s))]">Showing latest activity</span>
                   </div>
                 </div>
               )}
@@ -1320,6 +1525,16 @@ const navItems = [
             ) : (
               <form onSubmit={handleFeedbackSubmit} className="space-y-4">
                 <div>
+                  <p className="text-xs text-[rgb(var(--text-s))] mb-2">Your rating</p>
+                  <div className="flex items-center gap-1" role="group" aria-label="Choose a rating from 1 to 5 stars" onMouseLeave={() => setFeedbackHoverRating(0)}>
+                    {[1, 2, 3, 4, 5].map((value) => {
+                      const highlighted = value <= (feedbackHoverRating || feedbackRating);
+                      return <button key={value} type="button" aria-label={`${value} star${value === 1 ? '' : 's'}`} onMouseEnter={() => setFeedbackHoverRating(value)} onFocus={() => setFeedbackHoverRating(value)} onBlur={() => setFeedbackHoverRating(0)} onClick={() => setFeedbackRating(value)} className={`p-1 rounded transition-colors ${highlighted ? 'text-amber-400' : 'text-[rgb(var(--text-s))] hover:text-amber-300'}`}><Star size={22} fill={highlighted ? 'currentColor' : 'none'} /></button>;
+                    })}
+                    <span className="ml-2 text-xs text-[rgb(var(--text-s))]">{feedbackRating ? `${feedbackRating}/5` : 'Select a rating'}</span>
+                  </div>
+                </div>
+                <div>
                   <textarea 
                     rows="4"
                     value={feedbackText || ''} /* Fully Controlled Input */
@@ -1329,6 +1544,7 @@ const navItems = [
                     required
                   ></textarea>
                 </div>
+                {feedbackError && <p className="text-xs text-rose-400" role="alert">{feedbackError}</p>}
                 
                 <div className="flex justify-end gap-3 pt-2">
                   <button 
@@ -1340,13 +1556,19 @@ const navItems = [
                   </button>
                   <button 
                     type="submit"
+                    disabled={feedbackSubmitting}
                     className="flex items-center gap-2 bg-gradient-to-r from-[var(--c-main)] to-[var(--c-sec)] hover:brightness-110 text-slate-900 font-semibold px-5 py-2 text-xs rounded-xl shadow-[0_0_15px_rgba(var(--c-main-rgb),0.3)] transition-all active:scale-95 cursor-pointer"
                   >
-                    <Send className="w-3.5 h-3.5" /> Submit Feedback
+                    <Send className="w-3.5 h-3.5" /> {feedbackSubmitting ? 'Submitting...' : 'Submit Feedback'}
                   </button>
                 </div>
               </form>
             )}
+            <div className="mt-6 pt-4 border-t border-[rgb(var(--border))]">
+              <div className="flex items-center justify-between mb-3"><h4 className="text-sm font-semibold text-[rgb(var(--text-p))]">Submitted feedback</h4><button type="button" onClick={fetchFeedback} className="text-xs text-[var(--c-main)]" disabled={feedbackLoading}>{feedbackLoading ? 'Loading...' : 'Refresh'}</button></div>
+              {feedbackError && !feedbackSubmitted && <p className="text-xs text-rose-400 mb-2" role="alert">{feedbackError}</p>}
+              <FeedbackList items={feedbackItems} loading={feedbackLoading} />
+            </div>
           </div>
         </div>
       )}

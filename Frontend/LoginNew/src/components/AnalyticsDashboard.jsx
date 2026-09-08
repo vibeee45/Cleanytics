@@ -1,5 +1,6 @@
 import { useMemo, useState, useEffect, useRef } from 'react';
 import { ArrowLeft, BarChart3, ChevronDown, Download, Filter, LineChart, MapPinned, PieChart, Sparkles, TrendingUp, Plus, AlertCircle, RefreshCw, FileSpreadsheet, FileText, Check } from 'lucide-react';
+import html2canvas from 'html2canvas';
 
 const cleanedCsvData = [
   { label: 'Jan', sales: 42, cleaned: 38 },
@@ -17,8 +18,10 @@ export default function AnalyticsDashboard({ dataset, datasets = [], onBack, onS
   const [error, setError] = useState(null);
   const [selectedColumn, setSelectedColumn] = useState(null);
   const [viewMode, setViewMode] = useState('dashboard'); // 'dashboard' or 'profiler'
+  const [exportNotice, setExportNotice] = useState('');
   
   const fileInputRef = useRef(null);
+  const dashboardRef = useRef(null);
   const currentDataset = dataset || datasets[0] || null;
   const currentName = currentDataset?.name || 'cleaned_sales_data.csv';
   const currentType = (currentDataset?.type || 'CSV').toUpperCase();
@@ -179,9 +182,62 @@ export default function AnalyticsDashboard({ dataset, datasets = [], onBack, onS
 
   const maxValue = Math.max(...dashboardStats.chartData.map((item) => item.sales), 1);
 
+  const handleDashboardDownload = async () => {
+    const dashboard = dashboardRef.current;
+    if (!dashboard) return;
+
+    setExportNotice('');
+    try {
+      if (document.fonts?.ready) await document.fonts.ready;
+      const images = Array.from(dashboard.querySelectorAll('img'));
+      await Promise.all(images.map((image) => image.decode ? image.decode().catch(() => undefined) : Promise.resolve()));
+
+      const width = Math.max(dashboard.scrollWidth, dashboard.offsetWidth);
+      const height = Math.max(dashboard.scrollHeight, dashboard.offsetHeight);
+      const canvas = await html2canvas(dashboard, {
+        backgroundColor: '#ffffff',
+        useCORS: true,
+        allowTaint: false,
+        logging: false,
+        scale: Math.min(2, Math.max(1, window.devicePixelRatio || 1.5)),
+        width,
+        height,
+        windowWidth: width,
+        windowHeight: height,
+        scrollX: 0,
+        scrollY: 0,
+        onclone: (clonedDocument) => {
+          const clonedDashboard = clonedDocument.querySelector('[data-dashboard-export-root]');
+          if (!clonedDashboard) return;
+          clonedDashboard.style.height = 'auto';
+          clonedDashboard.style.minHeight = '0';
+          clonedDashboard.style.maxHeight = 'none';
+          clonedDashboard.style.overflow = 'visible';
+          clonedDashboard.style.backgroundColor = '#ffffff';
+          clonedDashboard.querySelectorAll('[data-export-sticky]').forEach((element) => {
+            element.style.position = 'static';
+          });
+        },
+      });
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      if (!blob) throw new Error('The dashboard image could not be created.');
+
+      const date = new Date().toISOString().slice(0, 10);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `cleanytics-dashboard-${date}.png`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    } catch (error) {
+      console.error('Dashboard export failed', error);
+      setExportNotice('Dashboard download failed. Please try again.');
+    }
+  };
+
   return (
-    <div className="analytics-page animate-in fade-in duration-500">
-      <header className="analytics-header">
+    <div ref={dashboardRef} data-dashboard-export-root className="analytics-page animate-in fade-in duration-500">
+      <header className="analytics-header" data-export-sticky>
         <button className="analytics-back" onClick={onBack}><ArrowLeft size={17} /> Back</button>
         <div className="analytics-title">
           <div className="analytics-title-icon"><BarChart3 size={20} /></div>
@@ -195,9 +251,10 @@ export default function AnalyticsDashboard({ dataset, datasets = [], onBack, onS
           >
             <Sparkles size={14} /> {viewMode === 'dashboard' ? "View Data Schema" : "View Visual Charts"}
           </button>
-          <button className="analytics-export"><Download size={16} /> Dashboard Download</button>
+          <button type="button" onClick={handleDashboardDownload} className="analytics-export"><Download size={16} /> Dashboard Download</button>
         </div>
       </header>
+      {exportNotice && <p className="analytics-export-notice" role="status">{exportNotice}</p>}
 
       {/* Hidden file input for dropdown plus trigger */}
       <input 

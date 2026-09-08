@@ -7,10 +7,10 @@ import {
 import HomeScreen from './screens/home.jsx';
 import Brand from './components/Brand.jsx';
 import Background from './components/Background.jsx';
-import Preview from './components/Preview.jsx';
+import HeroVisual from './components/HeroVisual.jsx';
 import FeatureHighlights from './components/FeatureHighlights.jsx';
-import LoginStory from './components/LoginStory.jsx';
 import MotionGraphics from './components/MotionGraphics.jsx';
+import { authApi, getApiErrorMessage } from './services/api.js';
 
 const accentConfigs = {
   ocean: { name: 'Ocean Cyan', className: 'accent-ocean', dot: '#06b6d4' },
@@ -43,7 +43,7 @@ function ThemeControls({ darkMode, setDarkMode, colorTheme, setColorTheme, accen
   </div>;
 }
 
-function AuthForm({ view, setView, darkMode, setDarkMode, colorTheme, setColorTheme, accent, onSubmit }) {
+function AuthForm({ view, setView, darkMode, setDarkMode, colorTheme, setColorTheme, accent, onSubmit, networkMessage }) {
   const [showPassword, setShowPassword] = useState(false);
   const [values, setValues] = useState({ name: '', email: '', password: '', confirm: '' });
   const [error, setError] = useState('');
@@ -65,7 +65,7 @@ function AuthForm({ view, setView, darkMode, setDarkMode, colorTheme, setColorTh
         await onSubmit(values);
       }
     } catch (err) {
-      setError(err.message || "An error occurred. Please try again.");
+      setError(getApiErrorMessage(err, "An error occurred. Please try again."));
     } finally {
       setLoading(false);
     }
@@ -74,13 +74,13 @@ function AuthForm({ view, setView, darkMode, setDarkMode, colorTheme, setColorTh
   return <div className={`form-card ${darkMode ? 'form-card-dark' : ''}`}>
     <ThemeControls darkMode={darkMode} setDarkMode={setDarkMode} colorTheme={colorTheme} setColorTheme={setColorTheme} accent={accent} />
     <div className="form-heading"><div className={`form-icon ${accent.className}`}>{view === 'login' ? 'C' : view === 'signup' ? <User size={23} /> : <KeyRound size={23} />}</div><h2>{copy[0]}</h2><p>{copy[1]}</p></div>
+    {networkMessage && view === 'login' && <p className="network-message" role="alert">{networkMessage}</p>}
     {submitted ? <div className="success-state"><CheckCircle2 size={42} /><h3>Instructions Sent!</h3><p>We sent a password reset link to <strong>{values.email}</strong>.</p><button className={`primary-button ${accent.className}`} onClick={() => setView('login')}><ArrowLeft size={15} /> Return to Login</button></div> : <form onSubmit={submit}>
       {view === 'signup' && <Field label="Full Name" icon={User} value={values.name} onChange={(e) => setValue('name', e.target.value)} placeholder="John Doe" darkMode={darkMode} />}
       <Field label={view === 'login' ? 'Email or Username' : 'Email Address'} icon={Mail} type={view === 'login' ? 'text' : 'email'} value={values.email} onChange={(e) => setValue('email', e.target.value)} placeholder={view === 'login' ? 'Enter your email or username' : 'john@example.com'} darkMode={darkMode} />
-      {view !== 'forgot' && <div className={view === 'signup' ? 'field-row' : ''}><Field label="Password" icon={Lock} type={showPassword ? 'text' : 'password'} value={values.password} onChange={(e) => setValue('password', e.target.value)} placeholder="••••••••" darkMode={darkMode} /><>{view === 'signup' && <Field label="Confirm" icon={ShieldCheck} type={showPassword ? 'text' : 'password'} value={values.confirm} onChange={(e) => setValue('confirm', e.target.value)} placeholder="••••••••" darkMode={darkMode} />}</></div>}
+      {view !== 'forgot' && <div className={view === 'signup' ? 'field-row' : ''}><Field label="Password" icon={Lock} type={showPassword ? 'text' : 'password'} value={values.password} onChange={(e) => setValue('password', e.target.value)} placeholder="••••••••" showPassword={showPassword} onTogglePassword={() => setShowPassword(!showPassword)} darkMode={darkMode} /><>{view === 'signup' && <Field label="Confirm" icon={ShieldCheck} type={showPassword ? 'text' : 'password'} value={values.confirm} onChange={(e) => setValue('confirm', e.target.value)} placeholder="••••••••" showPassword={showPassword} onTogglePassword={() => setShowPassword(!showPassword)} darkMode={darkMode} />}</></div>}
       {error && <p className="form-error">{error}</p>}
       {view === 'login' && <button type="button" className={`text-link ${accent.className}`} onClick={() => setView('forgot')}>Forgot Password?</button>}
-      {view === 'signup' && <button type="button" className={`text-link ${accent.className}`} onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff size={13} /> : <Eye size={13} />} {showPassword ? 'Hide passwords' : 'Show passwords'}</button>}
       <button className={`primary-button ${accent.className}`} disabled={loading}>{loading ? <><Cpu size={15} className="spin" /> Processing...</> : <>{view === 'login' ? <><Lock size={15} /> Login</> : view === 'forgot' ? <><Mail size={15} /> Send Reset Link</> : 'Create Account'}</>}</button>
     </form>}
     {!submitted && view === 'forgot' && <button type="button" className="secondary-button" onClick={() => setView('login')}><ArrowLeft size={15} /> Back to Login</button>}
@@ -89,35 +89,61 @@ function AuthForm({ view, setView, darkMode, setDarkMode, colorTheme, setColorTh
   </div>;
 }
 
-function Field({ label, icon: Icon, darkMode, ...props }) { return <label className="field"><span>{label}</span><div className="input-wrap"><Icon size={16} /><input required {...props} /></div></label>; }
+function Field({ label, icon: Icon, showPassword, onTogglePassword, darkMode, ...props }) {
+  const isPassword = props.type === 'password' || onTogglePassword;
+  return <label className="field"><span>{label}</span><div className="input-wrap"><Icon size={16} /><input required {...props} />{isPassword && <button type="button" className="password-toggle" aria-label={showPassword ? `Hide ${label.toLowerCase()}` : `Show ${label.toLowerCase()}`} onClick={onTogglePassword}>{showPassword ? <EyeOff size={16} /> : <Eye size={16} />}</button>}</div></label>;
+}
 
 export default function App() {
   const [view, setViewState] = useState(viewFromHash);
   const [loggedIn, setLoggedIn] = useState(false);
   const [loggedInEmail, setLoggedInEmail] = useState('');
+  const [loggedInName, setLoggedInName] = useState('');
+  const [isOffline, setIsOffline] = useState(() => typeof navigator !== 'undefined' && !navigator.onLine);
+  const [networkMessage, setNetworkMessage] = useState('');
   const [darkMode, setDarkMode] = useState(false);
   const [colorTheme, setColorTheme] = useState(() => window.localStorage.getItem('cleanytics-color-theme') || 'ocean');
   const accent = useMemo(() => accentConfigs[colorTheme], [colorTheme]);
   useEffect(() => { window.localStorage.setItem('cleanytics-color-theme', colorTheme); }, [colorTheme]);
   const setView = (nextView) => { window.location.hash = `/${nextView}`; setViewState(nextView); };
   useEffect(() => { const onHashChange = () => setViewState(viewFromHash()); window.addEventListener('hashchange', onHashChange); return () => window.removeEventListener('hashchange', onHashChange); }, []);
+
+  useEffect(() => {
+    const handleOffline = () => {
+      setIsOffline(true);
+      authApi.logout();
+      setLoggedIn(false);
+      setLoggedInEmail('');
+      setLoggedInName('');
+      setNetworkMessage('Network connection lost. Please check your internet connection and log in again.');
+      setViewState('login');
+      if (window.location.hash !== '#/login') window.location.hash = '#/login';
+    };
+    const handleOnline = () => setIsOffline(false);
+
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('online', handleOnline);
+    if (!navigator.onLine) handleOffline();
+
+    return () => {
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, []);
   
   useEffect(() => {
     const token = window.localStorage.getItem('cleanytics_token');
-    if (token) {
-      fetch('https://cleanytics-1.onrender.com/api/v1/users/me', {
-        headers: { 'Authorization': `Bearer ${token}` }
-      })
-      .then(r => {
-        if (r.ok) return r.json();
-        throw new Error();
-      })
+    if (token && navigator.onLine) {
+      authApi.getMe()
       .then(user => {
         setLoggedInEmail(user.email);
+        setLoggedInName(user.full_name || user.email.split('@')[0]);
         setLoggedIn(true);
       })
-      .catch(() => {
-        window.localStorage.removeItem('cleanytics_token');
+      .catch((error) => {
+        // Keep the session during temporary API/server failures while online.
+        if (!navigator.onLine) return;
+        if ([401, 404].includes(error?.response?.status)) authApi.logout();
       });
     }
   }, []);
@@ -125,68 +151,45 @@ export default function App() {
   const content = { login: ['Clean Data.', 'Smarter', 'Insights.', 'Upload your dataset, let AI clean it automatically and generate powerful dashboards in seconds.'], signup: ['Join Us.', 'Elevate', 'Your Data.', 'Create a free account and start transforming messy spreadsheets into powerful insights.'], forgot: ['Account Recovery.', 'Reset Your', 'Password.', 'Enter your email address to receive secure password reset instructions.'] }[view];
   if (view === 'motion') return <MotionGraphics accent={accent} onBack={() => setView('login')} />;
   
-  if (loggedIn) return <HomeScreen 
+  if (loggedIn && !isOffline) return <HomeScreen
     email={loggedInEmail} 
+    fullName={loggedInName}
     initialThemeId={colorTheme} 
     initialDarkMode={darkMode} 
     onThemeChange={setColorTheme} 
     onLogout={() => {
-      window.localStorage.removeItem('cleanytics_token');
+      authApi.logout();
       setLoggedIn(false);
     }} 
   />;
 
   const handleAuthSubmit = async (values) => {
-    const baseUrl = 'https://cleanytics-1.onrender.com/api/v1';
     if (view === 'login') {
-      const resp = await fetch(`${baseUrl}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: values.email, password: values.password }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.detail || 'Login failed');
-      }
-      window.localStorage.setItem('cleanytics_token', data.access_token);
+      await authApi.login(values.email, values.password);
+      const user = await authApi.getMe();
       setLoggedInEmail(values.email);
+      setLoggedInName(user.full_name || values.email.split('@')[0]);
+      setNetworkMessage('');
+      setIsOffline(false);
       setLoggedIn(true);
     } else if (view === 'signup') {
-      const resp = await fetch(`${baseUrl}/auth/register`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: values.email, password: values.password, full_name: values.name }),
-      });
-      const data = await resp.json();
-      if (!resp.ok) {
-        throw new Error(data.detail || 'Registration failed');
-      }
+      await authApi.register(values.email, values.password, values.name);
       // Automate login on successful signup
-      const loginResp = await fetch(`${baseUrl}/auth/login`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: values.email, password: values.password }),
-      });
-      const loginData = await loginResp.json();
-      if (loginResp.ok) {
-        window.localStorage.setItem('cleanytics_token', loginData.access_token);
+      try {
+        await authApi.login(values.email, values.password);
+        const user = await authApi.getMe();
         setLoggedInEmail(values.email);
+        setLoggedInName(user.full_name || values.email.split('@')[0]);
+        setNetworkMessage('');
+        setIsOffline(false);
         setLoggedIn(true);
-      } else {
+      } catch {
         setView('login');
       }
     } else if (view === 'forgot') {
-      const resp = await fetch(`${baseUrl}/auth/forgot-password`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: values }),
-      });
-      if (!resp.ok) {
-        const data = await resp.json();
-        throw new Error(data.detail || 'Failed to request password reset');
-      }
+      await authApi.forgotPassword(values);
     }
   };
 
-  return <main className={`app-shell ${darkMode ? 'dark' : ''} ${accent.className}`}><Background darkMode={darkMode} accent={accent} /><section className="app-card"><div className="content-grid"><div className="intro"><Brand accent={accent} /><div className="intro-copy"><h1>{content[0]}<br /><span className={accent.className}>{content[1]}</span> {content[2]}</h1><p>{content[3]}</p></div><Preview darkMode={darkMode} accent={accent} /></div><div className="form-column"><AuthForm view={view} setView={setView} darkMode={darkMode} setDarkMode={setDarkMode} colorTheme={colorTheme} setColorTheme={setColorTheme} accent={accent} onSubmit={handleAuthSubmit} /></div></div><FeatureHighlights darkMode={darkMode} /><LoginStory onOpenMotion={() => setView('motion')} /></section></main>;
+  return <main className={`app-shell ${darkMode ? 'dark' : ''} ${accent.className}`}><Background darkMode={darkMode} accent={accent} /><section className="app-card"><div className="content-grid"><div className="intro"><Brand accent={accent} /><div className="intro-copy"><span className="hero-badge"><Cpu size={12} /> AI POWERED</span><h1>{content[0]}<br /><span className={accent.className}>{content[1]}</span> {content[2]}</h1><p>{content[3]}</p></div></div><HeroVisual darkMode={darkMode} accent={accent} /><div className="form-column"><AuthForm view={view} setView={setView} darkMode={darkMode} setDarkMode={setDarkMode} colorTheme={colorTheme} setColorTheme={setColorTheme} accent={accent} onSubmit={handleAuthSubmit} networkMessage={networkMessage} /></div></div><FeatureHighlights darkMode={darkMode} /></section></main>;
 }

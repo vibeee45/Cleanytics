@@ -7,6 +7,7 @@ from app.api.v1.users import router as users_router
 from app.api.v1.datasets import router as datasets_router
 from app.api.v1.analytics import router as analytics_router
 from app.api.v1.audit import router as audit_router
+from app.api.v1.feedback import router as feedback_router
 
 app = FastAPI(
     title="Cleanytics API",
@@ -30,6 +31,7 @@ app.include_router(datasets_router, prefix="/api/v1")
 app.include_router(jobs_router, prefix="/api/v1")
 app.include_router(analytics_router, prefix="/api/v1")
 app.include_router(audit_router, prefix="/api/v1")
+app.include_router(feedback_router, prefix="/api/v1")
 
 @app.get("/")
 async def root():

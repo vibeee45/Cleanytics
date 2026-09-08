@@ -6,7 +6,7 @@ export default function LoginStory({ onOpenMotion }) {
   const steps = [
     ['01', 'Stream', 'Your dataset arrives as a live, visual data stream.'],
     ['02', 'Clean', 'Signals, duplicates and missing values are resolved in real time.'],
-    ['03', 'See', 'The cleaned result becomes a clear, decision-ready insight.'],
+    ['03', 'See', 'The cleaned result becomes clear, decision-ready insight.'],
   ];
 
   useEffect(() => {
@@ -21,7 +21,7 @@ export default function LoginStory({ onOpenMotion }) {
   }, []);
 
   return <section className="login-story" aria-label="Cleanytics product story">
-    <div className="story-intro"><span className="story-kicker"><Sparkles size={13} /> LIVE PRODUCT STORY</span><h2>From raw rows to <span>real-time clarity.</span></h2><p>Scroll through the workflow and see how Cleanytics turns data noise into momentum.</p></div>
+    <div className="story-intro"><span className="story-kicker"><Sparkles size={13} /> LIVE PRODUCT STORY</span><h2>From raw rows to <span>real-time clarity.</span></h2><p>See how Cleanytics turns data noise into clear, decision-ready momentum.</p></div>
     <div className="story-stage">
       <div className="story-orbit orbit-a" /><div className="story-orbit orbit-b" />
       <div className="story-stage-head"><span><span className="live-dot" /> RENDERING LIVE</span><strong>{String((activeStep + 1) * 33).padStart(2, '0')}%</strong></div>

@@ -897,6 +897,29 @@ Cleanytics/
 
 # 💻 How to Run
 
+## 🐘 PostgreSQL
+
+Start the local PostgreSQL database included with the project:
+
+```powershell
+docker compose up -d postgres
+```
+
+Create the backend environment file from the safe local template:
+
+```powershell
+Copy-Item Backend\.env.example Backend\.env
+```
+
+After installing the backend dependencies, apply the database migrations:
+
+```powershell
+cd Backend
+python -m alembic upgrade head
+```
+
+The local database connection is `cleanytics:cleanytics@localhost:5432/cleanytics`. Check that PostgreSQL is reachable at `http://localhost:8000/api/v1/health` after starting the backend.
+
 ## ⚡ Frontend
 
 ```bash
